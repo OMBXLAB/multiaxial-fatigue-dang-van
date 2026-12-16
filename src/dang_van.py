@@ -18,12 +18,13 @@ class MateriauDangVan:
     limite_torsion_alternee: float
 
     def __post_init__(self) -> None:
-        if self.limite_flexion_alternee <= 0 or self.limite_torsion_alternee <= 0:
+        limites = (self.limite_flexion_alternee, self.limite_torsion_alternee)
+        if not np.isfinite(limites).all() or min(limites) <= 0:
             raise ValueError("Les limites d'endurance doivent être strictement positives.")
 
     @property
     def a(self) -> float:
-        """Pente de la droite de Dang Van."""
+        """Coefficient hydrostatique ; la pente dans le plan (p, tau) vaut -a."""
         return 3.0 * self.limite_torsion_alternee / self.limite_flexion_alternee - 1.5
 
     @property
@@ -92,14 +93,16 @@ def evaluer_dang_van(
 ) -> ResultatDangVan:
     """Recherche le plan et la direction les plus sollicités sur un cycle.
 
-    La contrainte de cisaillement alternée est obtenue en retirant la valeur
-    médiane de l'historique de cisaillement résolu. Le maximum temporel de
+    Le cisaillement alterné est obtenu en retirant la demi-somme
+    des extrema du cisaillement résolu. Le maximum temporel de
     |tau_a(t)| + a*p(t) est ensuite recherché sur les orientations discrétisées.
     """
     if min(nb_theta, nb_phi, nb_psi) < 2:
         raise ValueError("Les discrétisations d'orientation doivent être au moins égales à 2.")
 
     tenseurs = voigt_vers_tenseur(historique_contraintes)
+    if len(tenseurs) < 2 or not np.isfinite(tenseurs).all():
+        raise ValueError("Un cycle nécessite au moins deux états finis.")
     pression_hydrostatique = contrainte_hydrostatique(tenseurs)
     valeur_maximale = -np.inf
     meilleure_normale = meilleure_direction = None
@@ -107,8 +110,8 @@ def evaluer_dang_van(
 
     for normale, direction in _orientations(nb_theta, nb_phi, nb_psi):
         cisaillement_resolu = np.einsum("i,tij,j->t", direction, tenseurs, normale)
-        valeur_mediane = 0.5 * (cisaillement_resolu.max() + cisaillement_resolu.min())
-        cisaillement_alterne = np.abs(cisaillement_resolu - valeur_mediane)
+        centre = 0.5 * (cisaillement_resolu.max() + cisaillement_resolu.min())
+        cisaillement_alterne = np.abs(cisaillement_resolu - centre)
         indicateur = cisaillement_alterne + materiau.a * pression_hydrostatique
         indice_temps = int(np.argmax(indicateur))
         if indicateur[indice_temps] > valeur_maximale:

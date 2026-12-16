@@ -1,100 +1,115 @@
-# Évaluation de la fatigue multiaxiale — critère de Dang Van
+# Fatigue multiaxiale — critère de Dang Van
 
-Ce projet est un démonstrateur Python consacré à l’évaluation d’un historique
-de contraintes multiaxiales périodiques avec le critère de fatigue à grand
-nombre de cycles de Dang Van. Il utilise exclusivement des données synthétiques
-et ne contient aucune information industrielle ou confidentielle.
+Comment repérer les nœuds les plus sollicités à partir de deux calculs par éléments finis ?
+Ce projet Python lit deux exports de contraintes nodales de SOLIDWORKS Simulation,
+calcule un indicateur de fatigue à grand nombre de cycles et classe les nœuds.
+Un second exemple traite un historique complet de traction–torsion déphasée.
 
-## Objectif
+![Diagramme de Dang Van pour six nœuds synthétiques](resultats/dang_van.png)
 
-Pour un historique discrétisé du tenseur des contraintes, le programme :
+**Lecture du diagramme.** Chaque point représente un nœud à son état critique.
+Sur les six nœuds fictifs, seul le **103** dépasse la droite. Son amplitude de
+cisaillement (127,28 MPa) est inférieure à la limite en torsion (130 MPa),
+mais la traction hydrostatique (+93,33 MPa) ajoute 25,45 MPa à l’indicateur.
+On obtient **152,73 MPa**, soit un facteur de **0,851**.
+[Consulter le classement complet](resultats/noeuds.csv).
 
-1. reconstruit le tenseur symétrique à partir des six composantes de Voigt ;
-2. calcule la contrainte hydrostatique $p(t)=\mathrm{tr}(\boldsymbol\sigma)/3$ ;
-3. discrétise les normales aux plans et les directions de cisaillement ;
-4. détermine le cisaillement alterné résolu pour chaque orientation ;
-5. recherche l’indicateur de Dang Van maximal et l’orientation critique ;
-6. calcule un coefficient de sécurité en fatigue.
+## Reproduire les deux exemples
 
-Le critère mis en œuvre s’écrit :
-
-$$\max_t\left[\tau_a(t)+a\,p(t)\right]\leq b$$
-
-Les paramètres sont calibrés à partir des limites d’endurance en flexion
-alternée et en torsion alternée :
-
-$$a=3\frac{\tau_{-1}}{\sigma_{-1}}-\frac{3}{2},\qquad b=\tau_{-1}$$
-
-## Organisation du projet
-
-
-```text
-.
-├── src/dang_van.py       # critère, orientations et génération des données
-├── tests/test_dang_van.py
-├── exemple.py             # démonstration et création du graphique
-├── requirements.txt
-└── LICENSE
-```
-
-## Installation et exécution
+Depuis la racine du dépôt, avec Python 3.10 ou ultérieur :
 
 ```bash
-python -m venv .venv
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
+python post_noeuds.py etat_A.txt etat_B.txt --flexion 220 --torsion 130
 python exemple.py
 python -m unittest discover -s tests -v
 ```
 
-La démonstration applique un chargement traction–torsion déphasé, représentant
-un trajet de chargement non proportionnel simple. Elle affiche les paramètres
-du critère, l’indicateur maximal et le coefficient de sécurité, puis génère le
-fichier `resultats/chargement_synthetique.png`.
+Les deux fichiers fournis sont synthétiques. Le premier calcul produit
+`resultats/noeuds.csv` et `resultats/dang_van.png`. Pour analyser d’autres
+données, choisir un dossier distinct avec `--sortie mon_calcul`.
 
-## Convention d’entrée
+## Du calcul EF au diagramme
 
-L’historique des contraintes est un tableau NumPy de dimensions `N × 6`,
-exprimé en MPa et organisé de la manière suivante :
+[Le lecteur Python](post_noeuds.py) prend en entrée deux fichiers texte issus
+du format d’export nodal par API, un par état. Il ne pilote pas SOLIDWORKS.
+Exemple de début de fichier (contraintes en MPa) :
 
 ```text
-[sigma_xx, sigma_yy, sigma_zz, tau_xy, tau_yz, tau_xz]
+resultats : tenseur contrainte aux noeuds : num noeud, Sx; Sy; Sz; Txy; Tyz; Txz
+101;-160;0;0;0;0;0
+102;0;0;0;-115;0;0
 ```
 
-Exemple minimal :
+Les lignes sont appariées par numéro de nœud. Les doublons, les valeurs non
+finies et les ensembles de nœuds différents sont refusés. Vérifier en amont
+que le maillage, le repère, les unités et le lissage des contraintes sont
+identiques. Les identifiants seuls ne garantissent pas cette correspondance.
+Un même matériau est appliqué à tous les nœuds traités.
 
-```python
-from dang_van import MateriauDangVan, evaluer_dang_van
+### Modèle à deux états
 
-materiau = MateriauDangVan(
-    limite_flexion_alternee=220.0,
-    limite_torsion_alternee=130.0,
-)
+On suppose un aller-retour linéaire A → B → A dans l’espace des tenseurs.
+La contrainte hydrostatique est positive en traction. Avec les limites
+d’endurance en flexion et torsion alternées, on pose :
 
-resultat = evaluer_dang_van(historique_contraintes, materiau)
-print(resultat.coefficient_securite)
-```
+$$
+p=\frac{\mathrm{tr}(\boldsymbol{\sigma})}{3},\qquad
+a=3\frac{\tau_{-1}}{\sigma_{-1}}-\frac{3}{2},\qquad b=\tau_{-1}.
+$$
 
-## Hypothèses et limites
+Après retrait de la demi-somme des extrêmes, les tenseurs alternés aux deux
+états valent $\pm S$. L’amplitude maximale de cisaillement se déduit des
+valeurs propres de **la demi-différence des tenseurs** :
 
-- les contraintes sont exprimées en MPa et décrivent un cycle périodique stabilisé ;
-- les limites d’endurance doivent correspondre au matériau et au domaine de durée de vie étudiés ;
-- la recherche des orientations est discrétisée et nécessite une étude de convergence ;
-- le cisaillement alterné résolu est évalué par retrait de la valeur médiane ;
-- l’état de surface, l’effet d’échelle, la température, les défauts et la dispersion statistique nécessitent un traitement spécifique ;
-- ce démonstrateur a une vocation pédagogique et ne permet pas de certifier un composant critique.
+$$
+S=\frac{\boldsymbol{\sigma}_B-\boldsymbol{\sigma}_A}{2},\qquad
+\tau_a=\frac{\lambda_{\max}(S)-\lambda_{\min}(S)}{2}.
+$$
 
-## Auteur
+Le cisaillement alterné en valeur absolue est maximal aux extrémités et
+la contribution hydrostatique est linéaire. Aucun balayage angulaire
+n’est nécessaire pour ce trajet :
 
-**Oumar Mbengue** — Génie mécanique, calcul par éléments finis et programmation scientifique.
+$$
+E=\tau_a+\max(a p_A,a p_B),\qquad E\leq b.
+$$
+
+Le facteur $b/E$ pour $E>0$ correspond à une multiplication uniforme des
+deux tenseurs, précharge comprise. Pour $E\leq0$, le programme affiche
+`inf` par convention. En cas d’égalité, l’état A est retenu.
+Ce facteur ne prédit pas le nombre de cycles avant rupture.
+
+### Traction–torsion déphasée
+
+Deux instantanés ne permettent pas de reconstruire un trajet déphasé.
+[Le second exemple](exemple.py) utilise 361 instants sur un cycle et
+[une recherche discrète](src/dang_van.py) sur les normales et les directions
+tangentielles. Pour chaque orientation, le cisaillement résolu est centré
+sur la demi-somme de ses extrema. On maximise ensuite sa valeur absolue
+augmentée de $a p(t)$ sur les instants et orientations.
+
+Le résultat dépend de la finesse des deux discrétisations. Cette approximation
+par directions ne constitue pas une résolution générale de l’adaptation
+mésoscopique pour les trajets non proportionnels.
+
+## Vérifications et limites
+
+Les [tests](tests) retrouvent un facteur égal à 1 aux limites alternées
+de flexion et de torsion, avec les deux méthodes. Ils vérifient notamment
+le cisaillement nul sous chargement hydrostatique et le retrait d’un
+cisaillement moyen constant. Les essais portent sur des données synthétiques.
+
+Avant d’interpréter un maximum nodal, examiner la convergence du maillage,
+les singularités locales et la représentativité des limites d’endurance
+(état de surface, taille, température et durée de vie visée).
+
+**Oumar MBENGUE** — Génie mécanique, calcul par éléments finis et programmation scientifique.
 
 ## English summary
 
-This educational Python project evaluates a periodic multiaxial stress history
-with the Dang Van high-cycle fatigue criterion. It reconstructs stress tensors,
-calculates hydrostatic stress, searches discretised material-plane orientations
-and returns the maximum criterion value and a fatigue safety factor.
-
-The repository uses synthetic data only. It is intended for learning and
-portfolio review, not for certifying a safety-critical component.
-
-Released under the MIT License.
+This Python project ranks finite element nodes using a Dang Van fatigue
+indicator. It reads two text exports of nodal stresses and uses the principal
+values of the alternating stress tensor for a linear loading path. A separate
+example evaluates a full out-of-phase tension–torsion cycle using discretised
+orientations. Both examples use synthetic data.
